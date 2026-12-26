@@ -7,6 +7,10 @@ paths:
   - README.zh-CN.md
   - CONTRIBUTING.md
   - CONTRIBUTING_zh.md
+ci_triggers:
+  - "rpent/**/*.py"
+  - "robots/**/*.py"
+  - "components/**/*.py"
 ---
 
 # Docs
@@ -37,10 +41,13 @@ RPent's documentation rules live in [rules/](rules/) (indexed from [docs/STYLE_G
 python3 .agents/skills/docs/check.py                      # docs changed against main
 python3 .agents/skills/docs/check.py FILE_OR_DIR ...      # specific pages or directories
 python3 .agents/skills/docs/check.py --no-build           # skip the Sphinx build while iterating
+python3 .agents/skills/docs/check.py --errors-only        # report only critical and major findings
+python3 .agents/skills/docs/check.py --ci                 # repo-wide static gate across all docs and root guides
+python3 .agents/skills/docs/check.py --provision-venv     # allow creating .docs-venv if docutils/Sphinx is missing
 python3 .agents/skills/docs/check.py --check-urls         # also HTTP-probe external image URLs
 ```
 
-Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages. Directory arguments expand automatically to all `*.rst` files under them. The build always covers both trees (`docs/source-en` and `docs/source-zh`) using `docs/requirements.txt` (`$DOCS_VENV`, `<repo>/.docs-venv`, or the active Python when Sphinx and extensions are already installed). Findings use the shared format of [../README.md](../README.md#findings):
+Page findings count only on the lines the change adds, because older pages may predate current rules; `--all-lines` reports every line of the selected pages, `--errors-only` suppresses `minor` style notices, and `--ci` runs the repo-wide static gate (`--no-build --all-lines --errors-only`) across `docs/source-en`, `docs/source-zh`, and paired root guides. Directory arguments expand automatically to all `*.rst` files and shared `_templates/*.html` files under them. By default, `check.py` is strictly read-only and never creates `.docs-venv` or installs packages over the network: when `docutils` or Sphinx is unavailable in the active Python and any existing `$DOCS_VENV`, local `.docs-venv`, or main-worktree `.docs-venv`, it prints `skipped:` and still runs all pure-stdlib checks (pass `--provision-venv` or run `python3 .agents/skills/docs/build_docs.py` to provision). Findings use the shared format of [../README.md](../README.md#findings):
 
 | Rule | Severity | Reports |
 |---|---|---|

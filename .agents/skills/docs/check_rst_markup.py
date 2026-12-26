@@ -78,8 +78,11 @@ def _character_classes() -> tuple[re.Pattern[str], re.Pattern[str]]:
     """Build the character classes docutils uses around inline markup."""
     try:
         from docutils.utils import punctuation_chars as pc
-    except ImportError:  # pragma: no cover
-        sys.exit("error: this check needs docutils; run 'pip install docutils'")
+    except ImportError as exc:  # pragma: no cover
+        raise ModuleNotFoundError(
+            "docutils is required for RST markup checks; run 'pip install docutils'",
+            name="docutils",
+        ) from exc
 
     prefix = re.compile("[\\s%s%s]" % (pc.openers, pc.delimiters))
     suffix = re.compile(
