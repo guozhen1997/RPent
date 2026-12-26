@@ -688,14 +688,17 @@ def test_code_names_ignores_property_accessors_but_keeps_internal_functions(tmp_
     assert "internal_helper" in names
 
 
-def test_default_docs_venv_reuses_main_worktree_and_errors_only_filters_minors(
-    tmp_path, monkeypatch, capsys
+def test_default_docs_venv_reuses_main_worktree_and_lists_extra_candidates(
+    tmp_path, monkeypatch
 ):
     main_repo = tmp_path / "main_repo"
     shared_venv = main_repo / ".docs-venv"
-    shared_venv.mkdir(parents=True)
+    (shared_venv / "bin").mkdir(parents=True)
+    (shared_venv / "bin" / "python").write_text("", encoding="utf-8")
     worktree = tmp_path / "linked_wt"
     worktree.mkdir()
+    # A directory without bin/python is not a usable venv and must be ignored.
+    (worktree / ".docs-venv").mkdir()
 
     monkeypatch.delenv("DOCS_VENV", raising=False)
     monkeypatch.setattr(
@@ -707,7 +710,13 @@ def test_default_docs_venv_reuses_main_worktree_and_errors_only_filters_minors(
     )
     assert build_docs["default_docs_venv"](worktree) == shared_venv
     assert docs_check["_default_docs_venv"](worktree) == shared_venv
+    candidates = build_docs["docs_venv_candidates"](worktree)
+    assert candidates[0] == shared_venv
+    assert worktree / ".venv-dev" in candidates
+    assert main_repo / ".venv" in candidates
 
+
+def test_errors_only_filters_minors(tmp_path, monkeypatch, capsys):
     pytest.importorskip("docutils")
     # --errors-only suppresses minor style warnings while keeping exit 0 on clean pages.
     minor_doc = tmp_path / "docs" / "source-en" / "rst_source" / "guides" / "demo.rst"
@@ -797,6 +806,72 @@ def test_docs_check_offline_missing_docutils_skips_without_creating_venv(
     out = capsys.readouterr().out
     assert "skipped:" in out
     assert "docutils" in out
+
+    rc_required = docs_check["main"](["--no-build", "--require-tools", str(doc)])
+    assert rc_required == 1
+    out_required = capsys.readouterr().out
+    assert "critical docs/requirements.txt docs/tools:" in out_required
+
+
+def test_check_build_require_tools_reports_missing_sphinx(monkeypatch):
+    monkeypatch.delenv("DOCS_VENV", raising=False)
+    monkeypatch.setitem(
+        docs_check["check_build"].__globals__,
+        "find_docs_python",
+        lambda *args, **kwargs: None,
+    )
+    findings = docs_check["check_build"](require=True)
+    assert [(f.severity, f.rule) for f in findings] == [("critical", "docs/tools")]
+    assert "Sphinx" in findings[0].message
+
+
+def test_check_doc_symbols_scope_keeps_public_symbols_and_skips_function_locals(
+    tmp_path,
+):
+    source = (
+        "__all__ = ['PublicExport']\n"
+        "import imported_mod\n"
+        "MODULE_CONST = 1\n"
+        "class Demo:\n"
+        "    CLASS_ATTR = 2\n"
+        "    def __init__(self, arg_name):\n"
+        "        self.instance_attr = arg_name\n"
+        "        local_only = 3\n"
+        "        plain_attr = 4\n"
+        "        payload = {'dict_key': 1}\n"
+        "        payload.get('dict_get_key')\n"
+        "        t: Literal['literal_value']\n"
+        "        self.other_attr, local_tuple = (1, 2)\n"
+        "        if arg_name:\n"
+        "            nested_local = 5\n"
+        "if True:\n"
+        "    module_if_const = 6\n"
+    )
+    known = doc_symbols["_python_symbols"](tmp_path / "demo.py", source)
+    kept = {
+        "PublicExport",
+        "imported_mod",
+        "MODULE_CONST",
+        "module_if_const",
+        "Demo",
+        "CLASS_ATTR",
+        "__init__",
+        "arg_name",
+        "instance_attr",
+        "other_attr",
+        "dict_key",
+        "dict_get_key",
+        "literal_value",
+    }
+    dropped = {
+        "local_only",
+        "plain_attr",
+        "payload",
+        "local_tuple",
+        "nested_local",
+    }
+    assert kept <= known
+    assert not (dropped & known)
 
 
 def test_docs_check_ci_mode_expands_docs_and_root_guides(tmp_path, monkeypatch, capsys):

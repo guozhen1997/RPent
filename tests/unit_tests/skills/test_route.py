@@ -98,6 +98,11 @@ def test_read_paths_handles_comments_and_rejects_inline_lists(tmp_path):
         route["read_paths"](bad_skill)
 
 
+def test_strip_yaml_comment_handles_escaped_double_quotes():
+    assert route["_strip_yaml_comment"]('"a\\"b # c" # real') == '"a\\"b # c"'
+    assert route["_strip_yaml_comment"]("plain # comment") == "plain"
+
+
 def test_select_rejects_path_outside_repo_root(tmp_path):
     outside = tmp_path / "outside.py"
     outside.write_text("x = 1\n", encoding="utf-8")
@@ -393,3 +398,29 @@ def test_route_check_dispatches_generic_ci_gates_and_ci_triggers(monkeypatch):
             cmd[1].endswith(f"/{area_name}/check.py") and "--ci" in cmd
             for cmd in seen_cmds
         )
+
+
+def test_route_ci_triggers_skips_repo_wide_gate_when_area_already_routed(monkeypatch):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(route["subprocess"], "run", fake_run)
+    monkeypatch.setitem(
+        route["main"].__globals__, "merge_base", lambda base: "abcdef123456"
+    )
+    monkeypatch.setitem(
+        route["main"].__globals__,
+        "changes",
+        lambda base: [
+            route["Change"]("M", "components/tools/rgbd/observation.py"),
+            route["Change"]("M", "docs/source-en/rst_source/guides/demo.rst"),
+        ],
+    )
+
+    assert route["main"](["check", "--base", "main"]) == 0
+    docs_cmds = [cmd for cmd in seen_cmds if cmd[1].endswith("/docs/check.py")]
+    assert len(docs_cmds) == 1
+    assert "--ci" not in docs_cmds[0]

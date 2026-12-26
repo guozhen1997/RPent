@@ -18,7 +18,8 @@
 Each area skill lists the files it owns under ``paths:`` in its ``SKILL.md``
 frontmatter and ships a ``check.py``. An area may also declare ``ci_triggers:``
 to run its ``--ci`` static gate when matching files change outside its own
-``paths:``. A change is the difference between the merge base of ``--base`` and
+``paths:`` and no change is routed to that area (so its diff check and repo-wide
+gate do not run twice). A change is the difference between the merge base of ``--base`` and
 the working tree, so uncommitted and untracked files count. The contract is
 described in ``README.md`` next to this file; area checks import this module for
 the change and for the finding format.
@@ -157,14 +158,20 @@ class Area:
 def _strip_yaml_comment(value: str) -> str:
     """Strip an unquoted inline ``# ...`` YAML comment from a scalar value."""
     in_quote: str | None = None
-    for idx, ch in enumerate(value):
+    idx = 0
+    while idx < len(value):
+        ch = value[idx]
         if in_quote:
+            if in_quote == '"' and ch == "\\":
+                idx += 2
+                continue
             if ch == in_quote:
                 in_quote = None
         elif ch in ("'", '"'):
             in_quote = ch
         elif ch == "#" and (idx == 0 or value[idx - 1].isspace()):
             return value[:idx].rstrip()
+        idx += 1
     return value.rstrip()
 
 
@@ -576,7 +583,9 @@ def main(argv: list[str] | None = None) -> int:
             print(flush=True)
 
         for area in areas:
-            triggered = args.ci or any(area.triggers_ci(c.path) for c in touched)
+            triggered = args.ci or (
+                not routed[area.name] and any(area.triggers_ci(c.path) for c in touched)
+            )
             if not triggered:
                 continue
             print(f"== {area.name} (repo-wide CI gate)", flush=True)

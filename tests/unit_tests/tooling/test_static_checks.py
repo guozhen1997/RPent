@@ -118,6 +118,25 @@ def test_shell_syntax_and_collection_and_cli_failure(tmp_path: Path, capsys) -> 
     assert "critical tests/tooling/bad.sh robots/e2e-syntax:" in out
 
 
+def test_collect_static_shell_scripts_reads_root_ci_paths(tmp_path: Path) -> None:
+    (tmp_path / "tests" / "tooling").mkdir(parents=True)
+    (tmp_path / "tests" / "tooling" / "ci_paths.py").write_text(
+        'INSTALL_GLOBAL_FILES = frozenset({"custom.sh"})\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "custom.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (tmp_path / "rpent-install.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
+    (tmp_path / "tests" / "tooling" / "helper.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
+    assert static_checks.collect_static_shell_scripts(tmp_path) == [
+        "custom.sh",
+        "tests/tooling/helper.sh",
+    ]
+
+
 def test_run_sh_layout_static_and_skips_old_python() -> None:
     run_sh = REPO_ROOT / "tests" / "tooling" / "run.sh"
 
@@ -133,6 +152,18 @@ def test_run_sh_layout_static_and_skips_old_python() -> None:
     assert res_static.returncode == 0, res_static.stderr
     assert "static checks ok" in res_static.stdout
 
+    missing_python = str(REPO_ROOT / "tests" / "tooling" / "missing-python")
+    res_missing = subprocess.run(
+        [str(run_sh), "layout"],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHON": missing_python},
+        capture_output=True,
+        text=True,
+    )
+    assert res_missing.returncode == 0, res_missing.stderr
+    assert f"note: skipping PYTHON='{missing_python}' (not found)" in res_missing.stderr
+    assert "layout ok" in res_missing.stdout
+
     sys_py = Path("/usr/bin/python3")
     if sys_py.is_file():
         ver = subprocess.run(
@@ -141,17 +172,18 @@ def test_run_sh_layout_static_and_skips_old_python() -> None:
             text=True,
         )
         if ver.returncode == 0 and ver.stdout.strip() == "1":
-            env = {**os.environ, "PYTHON": str(sys_py)}
-            res_old = subprocess.run(
-                [str(run_sh), "layout"],
-                cwd=REPO_ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            assert res_old.returncode == 0, res_old.stderr
-            assert "note: skipping PYTHON='/usr/bin/python3'" in res_old.stderr
-            assert "layout ok" in res_old.stdout
+            for extra_env in ({}, {"PYTHONOPTIMIZE": "1"}):
+                env = {**os.environ, "PYTHON": str(sys_py), **extra_env}
+                res_old = subprocess.run(
+                    [str(run_sh), "layout"],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                assert res_old.returncode == 0, res_old.stderr
+                assert "note: skipping PYTHON='/usr/bin/python3'" in res_old.stderr
+                assert "layout ok" in res_old.stdout
 
     # Current interpreter is >=3.10 in unit test env; ensure run.sh exits 2 on bad command.
     assert sys.version_info >= (3, 10)

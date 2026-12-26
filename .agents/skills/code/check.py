@@ -450,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if touches_pkg:
         findings += check_init()
-        if not ran_pre_commit:
-            findings += check_layout()
+    if (touches_pkg or present) and not ran_pre_commit:
+        findings += check_layout()
     repo_resolved = route.REPO_ROOT.resolve()
     for change in present:
         if change.status == "A" and change.path.endswith(".py"):

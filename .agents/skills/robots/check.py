@@ -215,16 +215,7 @@ def run_ci_static(root: Path | None = None) -> list[route.Finding]:
     findings += check_packaging(base)
     findings += check_e2e_targets(base)
 
-    _, install_files = _install_scope(base)
-    shell_scripts: set[str] = {
-        rel for rel in install_files if rel.endswith(".sh") and (base / rel).is_file()
-    }
-    for rel_dir in ("tests/e2e_tests", "tests/tooling"):
-        target_dir = base / rel_dir
-        if target_dir.is_dir():
-            for sh in sorted(target_dir.rglob("*.sh")):
-                shell_scripts.add(sh.relative_to(base).as_posix())
-    for rel in sorted(shell_scripts):
+    for rel in _static_checks.collect_static_shell_scripts(base):
         if not route.session_once(f"bash-n:{resolved}:{rel}"):
             continue
         findings += check_e2e_syntax(rel, base)

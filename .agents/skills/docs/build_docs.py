@@ -72,15 +72,11 @@ def repo_root() -> Path:
         return Path.cwd()
 
 
-def default_docs_venv(repo_root_path: Path | None = None) -> Path:
-    """Resolve ``DOCS_VENV``, preferring local ``.docs-venv`` then main-worktree ``.docs-venv``."""
-    explicit = os.environ.get("DOCS_VENV")
-    if explicit:
-        return Path(explicit)
-    root = repo_root_path or repo_root()
-    local = root / ".docs-venv"
-    if local.is_dir():
-        return local
+def _venv_python(venv: Path) -> Path:
+    return venv / "bin" / "python"
+
+
+def _git_common_dir(root: Path) -> Path | None:
     try:
         common = subprocess.run(
             ["git", "rev-parse", "--git-common-dir"],
@@ -90,15 +86,51 @@ def default_docs_venv(repo_root_path: Path | None = None) -> Path:
             check=True,
         ).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    if not common:
+        return None
+    common_path = Path(common)
+    if not common_path.is_absolute():
+        common_path = (root / common_path).resolve()
+    return common_path
+
+
+def default_docs_venv(repo_root_path: Path | None = None) -> Path:
+    """Resolve ``DOCS_VENV``, preferring local ``.docs-venv`` then main-worktree ``.docs-venv``."""
+    explicit = os.environ.get("DOCS_VENV")
+    if explicit:
+        return Path(explicit)
+    root = repo_root_path or repo_root()
+    local = root / ".docs-venv"
+    if _venv_python(local).is_file():
         return local
-    if common:
-        common_path = Path(common)
-        if not common_path.is_absolute():
-            common_path = (root / common_path).resolve()
+    common_path = _git_common_dir(root)
+    if common_path is not None:
         shared = common_path.parent / ".docs-venv"
-        if shared.is_dir():
+        if _venv_python(shared).is_file():
             return shared
     return local
+
+
+def docs_venv_candidates(repo_root_path: Path | None = None) -> tuple[Path, ...]:
+    """Existing virtualenv locations to probe for docs tools, most preferred first."""
+    explicit = os.environ.get("DOCS_VENV")
+    if explicit:
+        return (Path(explicit),)
+    root = repo_root_path or repo_root()
+    candidates: list[Path] = [default_docs_venv(root)]
+    roots = [root]
+    common_path = _git_common_dir(root)
+    if common_path is not None and common_path.parent != root.resolve():
+        roots.append(common_path.parent)
+    for base in roots:
+        for name in (".docs-venv", ".venv-dev", ".venv"):
+            candidates.append(base / name)
+    unique: list[Path] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return tuple(unique)
 
 
 def _has_modules(python: Path, modules: tuple[str, ...]) -> bool:

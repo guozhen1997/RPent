@@ -157,6 +157,26 @@ def test_check_layout_passes_real_repo():
     assert code_check["check_layout"](REPO_ROOT) == []
 
 
+def test_code_check_runs_layout_for_changed_non_package_file(monkeypatch):
+    sel = route["Selection"](
+        "main",
+        (route["Change"]("M", "tests/unit_tests/skills/test_route.py"),),
+        False,
+    )
+    called: list[str] = []
+    globals_ = code_check["main"].__globals__
+    monkeypatch.setattr(globals_["route"], "select", lambda area, args: sel)
+    monkeypatch.setitem(
+        globals_, "check_pre_commit", lambda paths, *, fix=False: ([], False)
+    )
+    monkeypatch.setitem(globals_, "check_init", lambda: called.append("init") or [])
+    monkeypatch.setitem(globals_, "check_layout", lambda: called.append("layout") or [])
+    monkeypatch.setitem(globals_, "check_defensive_attr_probes", lambda selection: [])
+    monkeypatch.setitem(globals_, "check_no_print", lambda selection: [])
+    assert code_check["main"]([]) == 0
+    assert called == ["layout"]
+
+
 def test_check_pre_commit_is_readonly_by_default_and_fixes_only_with_flag(monkeypatch):
     seen_cmds: list[list[str]] = []
 

@@ -124,15 +124,50 @@ LITERAL = re.compile(r"``([^`\n]+)``")
 WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 
 
-def _extract_assign_targets(target: ast.expr, known: set[str]) -> None:
+def _extract_assign_targets(
+    target: ast.expr, known: set[str], *, include_names: bool = True
+) -> None:
     if isinstance(target, ast.Name):
-        known.add(target.id)
+        if include_names:
+            known.add(target.id)
     elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
         if target.value.id in ("self", "cls"):
             known.add(target.attr)
     elif isinstance(target, (ast.Tuple, ast.List)):
         for elt in target.elts:
-            _extract_assign_targets(elt, known)
+            _extract_assign_targets(elt, known, include_names=include_names)
+
+
+def _collect_assigned_names(
+    node: ast.AST, known: set[str], *, allow_names: bool
+) -> None:
+    """Collect assignment names in module/class scope; in functions only self/cls attrs."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for child in node.body:
+            _collect_assigned_names(child, known, allow_names=False)
+        return
+    if isinstance(node, ast.ClassDef):
+        for child in node.body:
+            _collect_assigned_names(child, known, allow_names=True)
+        return
+    if isinstance(node, ast.Assign):
+        is_all = allow_names and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        )
+        if is_all and isinstance(node.value, (ast.List, ast.Tuple, ast.Set)):
+            for elt in node.value.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    known.add(elt.value)
+        for target in node.targets:
+            _extract_assign_targets(target, known, include_names=allow_names)
+        return
+    if isinstance(node, ast.AnnAssign):
+        _extract_assign_targets(node.target, known, include_names=allow_names)
+        return
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+            _collect_assigned_names(child, known, allow_names=allow_names)
 
 
 def _python_symbols(path: Path, source: str) -> set[str]:
@@ -143,15 +178,12 @@ def _python_symbols(path: Path, source: str) -> set[str]:
     except SyntaxError:
         return known
 
+    for stmt in tree.body:
+        _collect_assigned_names(stmt, known, allow_names=True)
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             known.add(node.name)
-            for item in node.body:
-                if isinstance(item, ast.Assign):
-                    for target in item.targets:
-                        _extract_assign_targets(target, known)
-                elif isinstance(item, ast.AnnAssign):
-                    _extract_assign_targets(item.target, known)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             known.add(node.name)
             for arg in (
@@ -164,18 +196,6 @@ def _python_symbols(path: Path, source: str) -> set[str]:
                 known.add(node.args.vararg.arg)
             if node.args.kwarg is not None:
                 known.add(node.args.kwarg.arg)
-        elif isinstance(node, ast.Assign):
-            is_all = any(
-                isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
-            )
-            if is_all and isinstance(node.value, (ast.List, ast.Tuple, ast.Set)):
-                for elt in node.value.elts:
-                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                        known.add(elt.value)
-            for target in node.targets:
-                _extract_assign_targets(target, known)
-        elif isinstance(node, ast.AnnAssign):
-            _extract_assign_targets(node.target, known)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]

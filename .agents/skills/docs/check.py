@@ -22,6 +22,7 @@ Usage::
     python3 .agents/skills/docs/check.py --no-build       # skip the Sphinx build
     python3 .agents/skills/docs/check.py --errors-only    # report only critical/major findings
     python3 .agents/skills/docs/check.py --ci             # repo-wide static gate across all docs
+    python3 .agents/skills/docs/check.py --require-tools  # fail when docutils or Sphinx is unavailable
     python3 .agents/skills/docs/check.py --provision-venv # allow creating .docs-venv if missing
     python3 .agents/skills/docs/check.py --check-urls     # also HTTP-probe external image URLs
 
@@ -29,11 +30,12 @@ Page findings count only on lines the change adds (``--all-lines`` counts every
 line); ``--errors-only`` suppresses ``minor`` style notices, and ``--ci`` runs
 ``--no-build --all-lines --errors-only`` across ``docs/source-en``,
 ``docs/source-zh``, and paired root guides. By default, this script is strictly
-read-only: it reuses the active Python, ``$DOCS_VENV``, local ``.docs-venv``,
-or main-worktree ``.docs-venv``, and prints ``skipped:`` instead of creating a
-virtualenv or installing packages when ``docutils`` or Sphinx is absent. Pass
-``--provision-venv`` (or run ``build_docs.py``) to provision ``.docs-venv``
-from ``docs/requirements.txt``.
+read-only: it reuses the active Python, ``$DOCS_VENV``, local or main-worktree
+``.docs-venv``, and other existing ``.venv-dev``/``.venv`` environments, and
+prints ``skipped:`` instead of creating a virtualenv or installing packages when
+``docutils`` or Sphinx is absent. Pass ``--require-tools`` to turn a missing
+required tool into a ``docs/tools`` finding, or ``--provision-venv`` (or run
+``build_docs.py``) to provision ``.docs-venv`` from ``docs/requirements.txt``.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ import route  # noqa: E402
 from build_docs import (  # noqa: E402
     build,
     default_docs_venv,
+    docs_venv_candidates,
     ensure_venv,
     find_docs_python,
 )
@@ -86,9 +89,13 @@ def _ensure_docutils(argv: list[str] | None, *, provision: bool = False) -> bool
         return True
     except ImportError:
         explicit = bool(os.environ.get("DOCS_VENV"))
-        venv = _default_docs_venv()
-        python = find_docs_python(venv, explicit=explicit, modules=("docutils",))
+        python = None
+        for venv in docs_venv_candidates(route.REPO_ROOT):
+            python = find_docs_python(venv, explicit=True, modules=("docutils",))
+            if python is not None:
+                break
         if python is None and provision:
+            venv = _default_docs_venv()
             try:
                 python = ensure_venv(venv, REQUIREMENTS, explicit=explicit)
             except RuntimeError as exc:
@@ -552,12 +559,9 @@ def check_image_urls(
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         if is_rst:
-            try:
-                import check_rst_markup
+            import check_rst_markup
 
-                line_iter = check_rst_markup.non_verbatim_lines(text)
-            except ModuleNotFoundError:
-                line_iter = list(enumerate(text.splitlines(), 1))
+            line_iter = check_rst_markup.non_verbatim_lines(text)
         else:
             line_iter = list(enumerate(text.splitlines(), 1))
         raw_hits: list[tuple[int, str]] = []
@@ -737,16 +741,29 @@ def check_page(page: Path, rel: str, known: set[str]) -> list[route.Finding]:
     return findings
 
 
-def check_build(*, provision: bool = False) -> list[route.Finding]:
+def check_build(
+    *, provision: bool = False, require: bool = False
+) -> list[route.Finding]:
     explicit = bool(os.environ.get("DOCS_VENV"))
     venv = _default_docs_venv()
     python = find_docs_python(venv, explicit=explicit)
     if python is None:
         if not provision:
-            print(
-                "skipped: Sphinx build needs .docs-venv "
+            message = (
+                "Sphinx build needs .docs-venv "
                 "(run 'python3 .agents/skills/docs/build_docs.py' or pass --provision-venv)"
             )
+            if require:
+                return [
+                    route.Finding(
+                        "critical",
+                        "docs/requirements.txt",
+                        None,
+                        "docs/tools",
+                        f"Sphinx is required (--require-tools) but unavailable: {message}",
+                    )
+                ]
+            print(f"skipped: {message}")
             return []
         try:
             python = ensure_venv(venv, REQUIREMENTS, explicit=explicit)
@@ -788,6 +805,11 @@ def main(argv: list[str] | None = None) -> int:
         "--errors-only",
         action="store_true",
         help="report only critical and major findings (suppress minor style notices)",
+    )
+    parser.add_argument(
+        "--require-tools",
+        action="store_true",
+        help="fail with a docs/tools finding when required docutils or Sphinx is unavailable",
     )
     parser.add_argument(
         "--provision-venv",
@@ -836,10 +858,10 @@ def main(argv: list[str] | None = None) -> int:
             else set()
         )
         has_docutils = _ensure_docutils(argv, provision=args.provision_venv)
+        findings += check_tabs(pages) + check_heading_parity(pages)
         if has_docutils:
             import check_writing
 
-            findings += check_tabs(pages) + check_heading_parity(pages)
             names = check_writing.code_names(route.REPO_ROOT)
             added = {c.path for c in changes if c.status == "A"}
             for page in pages:
@@ -850,6 +872,17 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 findings += selection.relevant(page_findings)
         else:
+            if args.require_tools:
+                findings.append(
+                    route.Finding(
+                        "critical",
+                        "docs/requirements.txt",
+                        None,
+                        "docs/tools",
+                        "docutils is required (--require-tools) but unavailable; "
+                        "install infra-dev or set DOCS_VENV",
+                    )
+                )
             for page in pages:
                 path = route.REPO_ROOT / page
                 findings += selection.relevant(check_stdlib_page(path, page, known))
@@ -858,7 +891,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.errors_only:
             print("skipped: the Sphinx build (--no-build)")
     elif any(c.path.startswith("docs/") for c in changes):
-        findings += check_build(provision=args.provision_venv)
+        findings += check_build(
+            provision=args.provision_venv, require=args.require_tools
+        )
     if args.errors_only:
         findings = [f for f in findings if f.severity in ("critical", "major")]
     return route.report("docs", findings)

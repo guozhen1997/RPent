@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 try:
@@ -667,12 +669,31 @@ def check_e2e_targets(root: Path) -> list[StaticFinding]:
     return findings
 
 
+def _load_root_ci_paths(root: Path) -> ModuleType | None:
+    """Load ``root/tests/tooling/ci_paths.py`` when the checked tree ships one."""
+    path = root / "tests" / "tooling" / "ci_paths.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(
+        f"_rpent_static_ci_paths_{abs(hash(path.resolve()))}", path
+    )
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def collect_static_shell_scripts(root: Path) -> list[str]:
     """Collect bootstrap, E2E, and tooling shell scripts relative to ``root``."""
+    ci_paths = _load_root_ci_paths(root)
+    install_files = (
+        frozenset(ci_paths.INSTALL_GLOBAL_FILES)
+        if ci_paths is not None
+        else frozenset(INSTALL_GLOBAL_FILES)
+    )
     scripts: set[str] = {
-        rel
-        for rel in INSTALL_GLOBAL_FILES
-        if rel.endswith(".sh") and (root / rel).is_file()
+        rel for rel in install_files if rel.endswith(".sh") and (root / rel).is_file()
     }
     for rel_dir in ("tests/e2e_tests", "tests/tooling"):
         target_dir = root / rel_dir

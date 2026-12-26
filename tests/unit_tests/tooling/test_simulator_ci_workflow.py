@@ -24,14 +24,13 @@ from typing import Any
 
 import pytest
 
-yaml = pytest.importorskip("yaml")
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "embodied-gpu-e2e.yml"
 REMOVED_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "clear-fork-run-ci.yml"
 
 
 def _load_workflow() -> dict[str, Any]:
+    yaml = pytest.importorskip("yaml")
     data = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
@@ -88,6 +87,7 @@ def test_select_computes_targets_from_base_before_pr_gates() -> None:
     assert checkout_idx < targets_idx < draft_idx < label_idx < approval_idx
     assert 'git show "$BASE:tests/tooling/ci_targets.py"' in targets_step["run"]
     assert "$RUNNER_TEMP/base_ci_targets.py" in targets_step["run"]
+    assert 'rm -f "$RUNNER_TEMP/ci_paths.py"' in targets_step["run"]
     assert 'python3 -I "$script"' in targets_step["run"]
     assert "python3 -I -" in draft_step["run"]
     assert "python3 -I -" in label_step["run"]
@@ -528,3 +528,64 @@ def test_targets_step_loads_trusted_base_ci_paths_under_isolated_python(
     assert not marker.exists()
     assert (runner_temp / "ci_paths.py").is_file()
     assert "has_install=" in gh_output.read_text(encoding="utf-8")
+
+
+def test_targets_step_clears_stale_ci_paths_when_base_has_none(tmp_path: Path) -> None:
+    workflow = _load_workflow()
+    _, targets_step = _find_step(workflow["jobs"]["select"]["steps"], step_id="targets")
+
+    repo = tmp_path / "repo"
+    (repo / "tests" / "tooling").mkdir(parents=True)
+    (repo / "tests" / "tooling" / "ci_targets.py").write_text(
+        (REPO_ROOT / "tests" / "tooling" / "ci_targets.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "add", "tests/tooling/ci_targets.py"], cwd=repo, env=git_env, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True
+    )
+    base_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip()
+
+    marker = tmp_path / "stale_imported.txt"
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    stale = runner_temp / "ci_paths.py"
+    stale.write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('stale')\n"
+        "INSTALL_GLOBAL_FILES = frozenset()\n"
+        "INSTALL_GLOBAL_PREFIXES = ()\n"
+        "RUNTIME_GLOBAL_FILES = frozenset()\n"
+        "def is_component_install_file(_path): return False\n",
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "EVENT_NAME": "pull_request",
+        "BASE": base_sha,
+        "GITHUB_SHA": base_sha,
+        "GITHUB_OUTPUT": str(tmp_path / "gh_output.txt"),
+        "RUNNER_TEMP": str(runner_temp),
+    }
+    subprocess.run(
+        ["bash", "-c", targets_step["run"]],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert not stale.exists()
+    assert not marker.exists()

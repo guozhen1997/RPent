@@ -27,16 +27,23 @@ case "${1:-}" in
 esac
 shift
 
-probe='import sys; assert sys.version_info >= (3, 10); __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")'
+probe='import sys; sys.version_info >= (3, 10) or sys.exit(1); __import__("tomllib" if sys.version_info >= (3, 11) else "tomli")'
 explicit_python="${PYTHON:-}"
 for candidate in "$explicit_python" "${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}" .venv-dev/bin/python .venv-unit-cpu/bin/python .venv/bin/python .venv-minimal/bin/python python3.12 python3.11 python3.10 python3; do
-  if [[ -n "$candidate" ]] && command -v "$candidate" >/dev/null 2>&1; then
-    if "$candidate" -c "$probe" >/dev/null 2>&1; then
-      exec "$candidate" -m "$module" "$@"
-    fi
+  if [[ -z "$candidate" ]]; then
+    continue
+  fi
+  if ! command -v "$candidate" >/dev/null 2>&1; then
     if [[ -n "$explicit_python" && "$candidate" == "$explicit_python" ]]; then
-      echo "note: skipping PYTHON='$candidate' (requires Python >=3.10 with tomllib/tomli)" >&2
+      echo "note: skipping PYTHON='$candidate' (not found)" >&2
     fi
+    continue
+  fi
+  if "$candidate" -c "$probe" >/dev/null 2>&1; then
+    exec "$candidate" -m "$module" "$@"
+  fi
+  if [[ -n "$explicit_python" && "$candidate" == "$explicit_python" ]]; then
+    echo "note: skipping PYTHON='$candidate' (requires Python >=3.10 with tomllib/tomli)" >&2
   fi
 done
 

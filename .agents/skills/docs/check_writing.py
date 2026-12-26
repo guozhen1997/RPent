@@ -498,7 +498,7 @@ def check_page(
                     )
                 )
                 internal = (
-                    token.startswith(("rpent/", "robots/", "components/", "toolkits/"))
+                    token.startswith(("rpent/", "robots/", "components/"))
                     and ":" not in token
                     and not token.endswith((".yaml", ".yml", ".json"))
                     and not in_cmd_context
@@ -523,9 +523,9 @@ def check_page(
                     .lstrip("~")
                     .removesuffix("()")
                 )
-                if target.startswith(
-                    ("rpent.", "robots.", "components.", "toolkits.")
-                ) or any(part in names for part in target.split(".")):
+                if target.startswith(("rpent.", "robots.", "components.")) or any(
+                    part in names for part in target.split(".")
+                ):
                     add(
                         CODE_NAME_SEVERITY[kind],
                         number,

@@ -28,7 +28,9 @@ def _load_rst_check():
     return runpy.run_path(str(SCRIPT))
 
 
-def test_check_rst_markup_raises_module_not_found_without_docutils(monkeypatch):
+def test_check_rst_markup_without_docutils_runs_pure_helpers_and_skips_cli(
+    tmp_path, monkeypatch, capsys
+):
     real_import = builtins.__import__
 
     def block_docutils(name, *args, **kwargs):
@@ -37,8 +39,21 @@ def test_check_rst_markup_raises_module_not_found_without_docutils(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", block_docutils)
+    rst_check = runpy.run_path(str(SCRIPT))
+    assert rst_check["non_verbatim_lines"]("Title\n=====\n\nBody.\n") == [
+        (1, "Title"),
+        (2, "====="),
+        (3, ""),
+        (4, "Body."),
+    ]
+
+    rst_file = tmp_path / "demo.rst"
+    rst_file.write_text("Title\n=====\n\n配置 ``KEY``（说明）。\n", encoding="utf-8")
+    assert rst_check["main"]([str(rst_file)]) == 0
+    out = capsys.readouterr().out
+    assert "skipped:" in out and "docutils" in out
     with pytest.raises(ModuleNotFoundError, match="docutils"):
-        runpy.run_path(str(SCRIPT))
+        rst_check["check_file"](rst_file)
 
 
 def test_check_rst_markup_detects_cjk_adjacency_and_accepts_escaped_spaces(tmp_path):
