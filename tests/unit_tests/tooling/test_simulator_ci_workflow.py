@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+
+yaml = pytest.importorskip("yaml")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "embodied-gpu-e2e.yml"
@@ -446,3 +447,84 @@ def test_targets_step_fails_closed_when_base_selector_missing(tmp_path: Path) ->
     assert proc.returncode == 1
     assert "Could not load trusted base selector" in proc.stdout
     assert not marker.exists()
+
+
+def test_targets_step_loads_trusted_base_ci_paths_under_isolated_python(
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    workflow = _load_workflow()
+    _, targets_step = _find_step(workflow["jobs"]["select"]["steps"], step_id="targets")
+
+    repo = tmp_path / "repo"
+    (repo / "tests" / "tooling").mkdir(parents=True)
+    for name in ("ci_targets.py", "ci_paths.py"):
+        (repo / "tests" / "tooling" / name).write_text(
+            (REPO_ROOT / "tests" / "tooling" / name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+    subprocess.run(
+        ["git", "add", "tests/tooling/ci_targets.py", "tests/tooling/ci_paths.py"],
+        cwd=repo,
+        env=git_env,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True
+    )
+    base_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip()
+
+    # PR overwrites tests/tooling/ci_paths.py maliciously; isolated runner must ignore it.
+    marker = tmp_path / "pwned_paths.txt"
+    (repo / "tests" / "tooling" / "ci_paths.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('pwned')\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "add", "tests/tooling/ci_paths.py"], cwd=repo, env=git_env, check=True
+    )
+    subprocess.run(
+        ["git", "commit", "-q", "-m", "pr"], cwd=repo, env=git_env, check=True
+    )
+    head_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+    ).strip()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    gh_output = tmp_path / "gh_output.txt"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "EVENT_NAME": "pull_request",
+        "BASE": base_sha,
+        "GITHUB_SHA": head_sha,
+        "GITHUB_OUTPUT": str(gh_output),
+        "RUNNER_TEMP": str(runner_temp),
+    }
+    proc = subprocess.run(
+        ["bash", "-c", targets_step["run"]],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not marker.exists()
+    assert (runner_temp / "ci_paths.py").is_file()
+    assert "has_install=" in gh_output.read_text(encoding="utf-8")
